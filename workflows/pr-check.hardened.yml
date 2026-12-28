@@ -1,0 +1,69 @@
+# =============================================================================
+#  HARDENED WORKFLOW  —  remediation of the Phase 1 vulnerabilities
+#  Author: Rednic A.  |  Repo: gha-security-lab (private)
+#  Each FIX maps to a VULN from the vulnerable branch.
+# =============================================================================
+name: PR Check (hardened)
+
+on:
+  # FIX #1 (was VULN #1) — use pull_request, not pull_request_target.
+  #   pull_request runs in the context of the PR's merge commit with NO access
+  #   to repository secrets and a read-only token by default, so untrusted fork
+  #   code can never reach secrets. Only switch to pull_request_target for trusted
+  #   automation that genuinely needs it, and then never check out PR head code.
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+# FIX #2 (was VULN #2) — least privilege at the top level.
+#   Default every job to read-only; grant extra scopes per job only when needed.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    # FIX #2 (cont.) — this job needs nothing beyond reading the repo.
+    permissions:
+      contents: read
+    # FIX #6 (was VULN #6) — no secret at job level. Secrets are scoped to the
+    #   single step that needs them (see the deploy job), never exposed to the
+    #   step that handles untrusted input.
+
+    steps:
+      # FIX #3 (was VULN #3) — action pinned to a full commit SHA (immutable),
+      #   and we do NOT check out attacker-controlled head.sha in a privileged
+      #   context. With pull_request, checkout safely uses the merge ref.
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      # FIX #4 (was VULN #4) — untrusted input is passed through an env var and
+      #   referenced as "$PR_TITLE". The Actions engine never injects it into the
+      #   script text, so the shell only ever sees it as data, never as code.
+      - name: Greet the PR
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "Processing pull request titled: $PR_TITLE"
+
+  # Deploy runs only on the trusted base after merge, in a separate job that is
+  # the ONLY place credentials exist.
+  deploy:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+
+    # FIX #5 (was VULN #5) — OIDC instead of a long-lived secret.
+    #   id-token: write lets this job mint a SHORT-LIVED cloud credential via the
+    #   provider's OIDC trust, so there is no static DEPLOY_TOKEN to leak. Example
+    #   with AWS (analogous actions exist for GCP/Azure):
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Configure cloud credentials via OIDC (no stored secret)
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
+        with:
+          role-to-assume: arn:aws:iam::<ACCOUNT_ID>:role/github-oidc-deploy
+          aws-region: eu-central-1
+      - name: Deploy
+        run: echo "Deploying with a short-lived OIDC credential (nothing to print, nothing to leak)."

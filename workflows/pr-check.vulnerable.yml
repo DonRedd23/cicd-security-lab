@@ -1,0 +1,64 @@
+# =============================================================================
+#  INTENTIONALLY VULNERABLE WORKFLOW  —  AUTHORIZED LAB ONLY
+#  Author: Rednic A.  |  Repo: gha-security-lab (private)
+#  DO NOT copy this into any real project. Every "VULN" below is on purpose,
+#  to be exploited and then remediated as a learning exercise.
+# =============================================================================
+name: PR Check (VULNERABLE)
+
+on:
+  # VULN #1 — pull_request_target:
+  #   Runs in the context of the BASE repo (this repo), so it has access to
+  #   repository secrets AND a GITHUB_TOKEN, even when the PR comes from a
+  #   fork by an untrusted author. This is the root of the "pwn request".
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize]
+
+# VULN #2 — permissions: write-all:
+#   The GITHUB_TOKEN is handed full read/write over the repo (contents,
+#   pull-requests, actions, packages, etc.). Least privilege is ignored, so a
+#   single injected command can push code, approve PRs or publish packages.
+permissions: write-all
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+
+    # VULN #6 — secret exposed at JOB level:
+    #   Setting the secret as a job-level env makes it available to EVERY step,
+    #   including the injectable "Greet the PR" step below. This is a very common
+    #   real-world mistake ("make the token available to all steps") and it turns
+    #   the title-injection RCE into a full secret-exfiltration primitive.
+    env:
+      DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+
+    steps:
+      # VULN #3 — unpinned action + checking out untrusted PR head:
+      #   actions/checkout is pinned to a mutable tag (@v4), not a commit SHA,
+      #   so a compromised/retagged action would run silently. Combined with
+      #   pull_request_target, checking out the PR's head.sha pulls ATTACKER
+      #   CODE into a privileged context (it can read secrets via later steps).
+      - name: Checkout PR code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # VULN #4 — script injection via PR title:
+      #   github.event.pull_request.title is attacker-controlled and is
+      #   substituted DIRECTLY into the shell script by the Actions expansion
+      #   engine BEFORE the shell runs. A crafted PR title breaks out of the
+      #   echo and executes arbitrary commands on the runner. Because the secret
+      #   is in the job env (VULN #6), the injected command can also read it.
+      #   Example malicious title:  a"; echo PWNED; id; echo "b
+      - name: Greet the PR
+        run: |
+          echo "Processing pull request titled: ${{ github.event.pull_request.title }}"
+
+      # VULN #5 — secret leaked to build logs:
+      #   A long-lived deployment secret is echoed into the job log. Anyone who
+      #   can read the Actions log (and, via VULN #4, any injected command) can
+      #   read or exfiltrate it. It should never be printed, and ideally should
+      #   be replaced by short-lived OIDC credentials.
+      - name: Fake deploy step
+        run: |
+          echo "Deploying with token: $DEPLOY_TOKEN"
